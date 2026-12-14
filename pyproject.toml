@@ -1,0 +1,16 @@
+[project]
+name = "comfyui-sinogate"
+description = "Official ComfyUI custom nodes for SinoGate & 深空渡 (Shenkongdu) — Seedream 5.5 image generation, Seedance 2.0 / Wan 3.0 video generation (T2V & I2V), and DeepSeek V4.1 / Qwen4 prompt enhancement."
+version = "0.1.0"
+license = { file = "LICENSE" }
+dependencies = ["requests>=2.28.0", "Pillow>=9.0.0", "numpy>=1.23.0"]
+
+[project.urls]
+Repository = "https://github.com/sinogate-hq/ComfyUI-SinoGate"
+Homepage = "https://sinogate.ai/docs/use-cases/comfyui"
+"Bug Tracker" = "https://github.com/sinogate-hq/ComfyUI-SinoGate/issues"
+
+[tool.comfy]
+PublisherId = "sinogate"
+DisplayName = "ComfyUI-SinoGate (Seedream · Seedance · DeepSeek)"
+Icon = "https://sinogate.ai/favicon.svg"
