@@ -40,6 +40,15 @@ export SINOGATE_API_KEY="sk-sg-..."
 export SHENKONGDU_API_KEY="sk-sg-..."
 ```
 
+The API root is chosen by the node's `site` dropdown (`https://api.sinogate.ai/v1` or `https://api.shenkongdu.com/v1`). Operators who need a private gateway can override those defaults with environment variables; workflow widgets cannot change the host that receives the API key:
+
+```bash
+export SINOGATE_BASE_URL="https://api.sinogate.ai/v1"
+export SHENKONGDU_BASE_URL="https://api.shenkongdu.com/v1"
+```
+
+Generated images are requested as `b64_json`. If the gateway still returns a URL, the node downloads it only from SinoGate / Shenkongdu hosts (or the operator-configured API host).
+
 ## License
 
 MIT

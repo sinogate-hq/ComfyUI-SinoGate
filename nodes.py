@@ -18,6 +18,7 @@ from .sinogate_client import (
     pil_to_comfy_tensor,
     resolve_api_key,
     resolve_base_url,
+    resolve_video_output_path,
 )
 
 
@@ -61,7 +62,6 @@ class SinoGateImageGen:
             "optional": {
                 "api_key": ("STRING", {"default": "", "multiline": False}),
                 "custom_model": ("STRING", {"default": "", "multiline": False}),
-                "custom_base_url": ("STRING", {"default": "", "multiline": False}),
             },
         }
 
@@ -75,10 +75,12 @@ class SinoGateImageGen:
         api_key: str = "",
         custom_model: str = "",
         custom_base_url: str = "",
+        **_unused: Any,
     ) -> Tuple[Any, str]:
+        del custom_base_url  # ignored; API root comes from operator env / defaults
         resolved_model = custom_model.strip() or model
         resolved_key = resolve_api_key(site, api_key)
-        base_url = resolve_base_url(site, custom_base_url)
+        base_url = resolve_base_url(site)
         pil_images, urls = generate_images(
             base_url=base_url,
             api_key=resolved_key,
@@ -117,7 +119,6 @@ class SinoGateVideoGen:
                 "poll_interval_seconds": ("INT", {"default": 5, "min": 2, "max": 30, "step": 1}),
                 "max_wait_seconds": ("INT", {"default": 420, "min": 30, "max": 900, "step": 10}),
                 "custom_model": ("STRING", {"default": "", "multiline": False}),
-                "custom_base_url": ("STRING", {"default": "", "multiline": False}),
             },
         }
 
@@ -136,10 +137,12 @@ class SinoGateVideoGen:
         max_wait_seconds: int = 420,
         custom_model: str = "",
         custom_base_url: str = "",
+        **_unused: Any,
     ) -> Tuple[str, str]:
+        del custom_base_url  # ignored; API root comes from operator env / defaults
         resolved_model = custom_model.strip() or model
         resolved_key = resolve_api_key(site, api_key)
-        base_url = resolve_base_url(site, custom_base_url)
+        base_url = resolve_base_url(site)
         ref_data_url = comfy_tensor_to_data_url(reference_image) if reference_image is not None else None
 
         mp4_bytes, job_id = generate_video(
@@ -158,8 +161,7 @@ class SinoGateVideoGen:
 
         out_dir = _get_output_dir()
         os.makedirs(out_dir, exist_ok=True)
-        safe_prefix = "".join(c for c in (filename_prefix or "sinogate_video") if c.isalnum() or c in "-_")
-        out_path = os.path.join(out_dir, f"{safe_prefix}_{job_id}.mp4")
+        out_path = resolve_video_output_path(out_dir, filename_prefix, job_id)
         with open(out_path, "wb") as f:
             f.write(mp4_bytes)
         return (out_path, job_id)
@@ -196,7 +198,6 @@ class SinoGatePromptEnhance:
                 "max_tokens": ("INT", {"default": 1024, "min": 64, "max": 8192, "step": 64}),
                 "api_key": ("STRING", {"default": "", "multiline": False}),
                 "custom_model": ("STRING", {"default": "", "multiline": False}),
-                "custom_base_url": ("STRING", {"default": "", "multiline": False}),
             },
         }
 
@@ -212,10 +213,12 @@ class SinoGatePromptEnhance:
         api_key: str = "",
         custom_model: str = "",
         custom_base_url: str = "",
+        **_unused: Any,
     ) -> Tuple[str, str]:
+        del custom_base_url  # ignored; API root comes from operator env / defaults
         resolved_model = custom_model.strip() or model
         resolved_key = resolve_api_key(site, api_key)
-        base_url = resolve_base_url(site, custom_base_url)
+        base_url = resolve_base_url(site)
         ref_data_url = comfy_tensor_to_data_url(reference_image) if reference_image is not None else None
         content, reasoning = chat_complete(
             base_url=base_url,

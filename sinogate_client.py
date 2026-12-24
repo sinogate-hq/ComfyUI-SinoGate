@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import base64
 import io
+import ipaddress
 import json
 import os
+import re
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from urllib.parse import urljoin, urlparse
 
 import numpy as np
 import requests
@@ -15,6 +18,20 @@ from PIL import Image
 
 OVERSEAS_BASE_URL = "https://api.sinogate.ai/v1"
 DOMESTIC_BASE_URL = "https://api.shenkongdu.com/v1"
+
+# Operator-controlled API roots. Workflow widgets must not set these.
+OVERSEAS_BASE_URL_ENV = "SINOGATE_BASE_URL"
+DOMESTIC_BASE_URL_ENV = "SHENKONGDU_BASE_URL"
+
+# Image bytes may only be downloaded from the gateway's own hosts (and any
+# operator-configured API host). Upstream CDNs are not fetched.
+SERVICE_IMAGE_HOST_SUFFIXES = (
+    "sinogate.ai",
+    "shenkongdu.com",
+)
+
+_JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_MAX_IMAGE_REDIRECTS = 3
 
 SITE_OPTIONS = [
     "overseas (sinogate.ai · USD)",
@@ -57,10 +74,137 @@ def is_domestic_site(site: str) -> bool:
     return "domestic" in (site or "").lower() or "shenkongdu" in (site or "").lower()
 
 
+def _normalize_operator_base_url(raw: str) -> str:
+    value = (raw or "").strip().rstrip("/")
+    parsed = urlparse(value)
+    if parsed.scheme not in ("https", "http") or not parsed.hostname:
+        raise RuntimeError(
+            "Operator API base URL must be an http(s) URL with a hostname. "
+            f"Got: {raw!r}"
+        )
+    if parsed.username or parsed.password:
+        raise RuntimeError("Operator API base URL must not include credentials.")
+    return value
+
+
 def resolve_base_url(site: str, custom_base_url: str = "") -> str:
-    if custom_base_url and custom_base_url.strip():
-        return custom_base_url.strip().rstrip("/")
-    return DOMESTIC_BASE_URL if is_domestic_site(site) else OVERSEAS_BASE_URL
+    """Return the API root for *site*.
+
+    ``custom_base_url`` is ignored: a workflow widget must not choose the host
+    that receives the environment API key. Operators may override the default
+    endpoints with ``SINOGATE_BASE_URL`` or ``SHENKONGDU_BASE_URL``.
+    """
+    del custom_base_url  # workflow-supplied values are not trusted
+    domestic = is_domestic_site(site)
+    env_name = DOMESTIC_BASE_URL_ENV if domestic else OVERSEAS_BASE_URL_ENV
+    override = os.environ.get(env_name, "").strip()
+    if override:
+        return _normalize_operator_base_url(override)
+    return DOMESTIC_BASE_URL if domestic else OVERSEAS_BASE_URL
+
+
+def _hostname_is_ip(hostname: str) -> bool:
+    try:
+        ipaddress.ip_address(hostname)
+        return True
+    except ValueError:
+        return False
+
+
+def allowed_image_download_hosts(base_url: str = "") -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
+    extra: List[str] = []
+    host = (urlparse(base_url).hostname or "").lower().rstrip(".")
+    if host:
+        extra.append(host)
+    return SERVICE_IMAGE_HOST_SUFFIXES, tuple(extra)
+
+
+def is_allowed_image_url(
+    url: str,
+    *,
+    host_suffixes: Sequence[str] = SERVICE_IMAGE_HOST_SUFFIXES,
+    extra_hosts: Iterable[str] = (),
+    allow_http_hosts: Iterable[str] = (),
+) -> bool:
+    parsed = urlparse(str(url or "").strip())
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not host:
+        return False
+    extra = {h.lower().rstrip(".") for h in extra_hosts if h}
+    http_ok = {h.lower().rstrip(".") for h in allow_http_hosts if h}
+    if parsed.scheme == "https":
+        pass
+    elif parsed.scheme == "http" and host in http_ok:
+        pass
+    else:
+        return False
+    if host in extra:
+        return True
+    if _hostname_is_ip(host) or host == "localhost" or host.endswith(".localhost"):
+        return False
+    return any(host == suffix or host.endswith("." + suffix) for suffix in host_suffixes)
+
+
+def download_generated_image(
+    http: requests.Session,
+    url: str,
+    *,
+    base_url: str = "",
+    timeout: int = 60,
+) -> bytes:
+    suffixes, extra_hosts = allowed_image_download_hosts(base_url)
+    parsed_base = urlparse(base_url)
+    allow_http_hosts = extra_hosts if parsed_base.scheme == "http" else ()
+    current = str(url or "").strip()
+    for _ in range(_MAX_IMAGE_REDIRECTS + 1):
+        if not is_allowed_image_url(
+            current,
+            host_suffixes=suffixes,
+            extra_hosts=extra_hosts,
+            allow_http_hosts=allow_http_hosts,
+        ):
+            raise RuntimeError(
+                "Refusing to download a generated image from a host that is not "
+                f"operated by SinoGate / Shenkongdu: {current}"
+            )
+        img_resp = http.get(current, timeout=timeout, allow_redirects=False)
+        if img_resp.is_redirect or img_resp.status_code in (301, 302, 303, 307, 308):
+            location = img_resp.headers.get("Location")
+            if not location:
+                raise RuntimeError("Generated image download redirected without a Location header.")
+            current = urljoin(current, location)
+            continue
+        if not img_resp.ok:
+            raise RuntimeError(f"Failed to download generated image (HTTP {img_resp.status_code}).")
+        return img_resp.content
+    raise RuntimeError("Generated image download exceeded the redirect limit.")
+
+
+def sanitize_job_id(job_id: str) -> str:
+    value = str(job_id or "").strip()
+    if not _JOB_ID_RE.fullmatch(value) or ".." in value:
+        raise RuntimeError("Gateway returned an unsafe video job ID.")
+    return value
+
+
+def sanitize_filename_prefix(prefix: str) -> str:
+    safe = "".join(c for c in (prefix or "sinogate_video") if c.isalnum() or c in "-_")
+    return safe or "sinogate_video"
+
+
+def resolve_video_output_path(out_dir: str, filename_prefix: str, job_id: str) -> str:
+    safe_id = sanitize_job_id(job_id)
+    safe_prefix = sanitize_filename_prefix(filename_prefix)
+    directory = os.path.realpath(out_dir)
+    os.makedirs(directory, exist_ok=True)
+    candidate = os.path.realpath(os.path.join(directory, f"{safe_prefix}_{safe_id}.mp4"))
+    try:
+        contained = os.path.commonpath([directory, candidate]) == directory
+    except ValueError:
+        contained = False
+    if not contained:
+        raise RuntimeError("Refusing to write a video file outside the output folder.")
+    return candidate
 
 
 def resolve_api_key(site: str, explicit_key: str = "") -> str:
@@ -151,6 +295,8 @@ def generate_images(
         "model": model,
         "prompt": prompt,
         "n": max(1, min(4, int(count))),
+        # Prefer inline bytes so the node does not have to fetch upstream CDN URLs.
+        "response_format": "b64_json",
     }
     if size:
         payload["size"] = size
@@ -181,10 +327,8 @@ def generate_images(
         elif item.get("url"):
             url = str(item["url"])
             urls.append(url)
-            img_resp = http.get(url, timeout=60)
-            if not img_resp.ok:
-                raise RuntimeError(f"Failed to download generated image (HTTP {img_resp.status_code}).")
-            pil_images.append(Image.open(io.BytesIO(img_resp.content)).convert("RGB"))
+            raw = download_generated_image(http, url, base_url=base_url, timeout=60)
+            pil_images.append(Image.open(io.BytesIO(raw)).convert("RGB"))
 
     if not pil_images:
         raise RuntimeError("Gateway returned empty image payloads.")
@@ -231,7 +375,7 @@ def generate_video(
         raise RuntimeError(extract_error_message(submit_resp, domestic))
 
     job = submit_resp.json()
-    job_id = str(job.get("id") or "").strip()
+    job_id = sanitize_job_id(str(job.get("id") or "").strip())
     if not job_id:
         raise RuntimeError("Gateway did not return a video job ID.")
 
